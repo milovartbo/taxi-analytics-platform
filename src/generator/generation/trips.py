@@ -22,6 +22,9 @@ from generator.models import City, Driver, ServiceType, ServiceTypeInfo, Trip, T
 # demand_multiplier(at, tz_name): время в UTC и название часового пояса города
 DemandFn = Callable[[datetime, str], float]
 
+# Фабрика идентификаторов поездок
+IdFactory = Callable[[], uuid.UUID]
+
 # Нормальный surge не бывает выше 3.0 (см. SurgeSampler), поэтому всплеск
 # аномалии всегда выше этого порога: его легко найти в данных.
 _SURGE_SPIKE_MIN = 3.5
@@ -31,13 +34,14 @@ class TripGenerator:
     """Фасад: собирает одну поездку из готовых частей в нужном порядке."""
 
     def __init__(
-            self,
-            catalog: CityCatalog,
-            drivers: Sequence[Driver],
-            services: Sequence[ServiceTypeInfo],
-            anomaly_policy: AnomalyPolicy,
-            rng: random.Random,
-            demand_fn: DemandFn,
+        self,
+        catalog: CityCatalog,
+        drivers: Sequence[Driver],
+        services: Sequence[ServiceTypeInfo],
+        anomaly_policy: AnomalyPolicy,
+        rng: random.Random,
+        demand_fn: DemandFn,
+        id_factory: IdFactory | None = None,
     ) -> None:
         if not drivers:
             raise ValueError("drivers must not be empty")
@@ -46,6 +50,10 @@ class TripGenerator:
         self._anomaly_policy = anomaly_policy
         self._rng = rng
         self._demand_fn = demand_fn
+        # По умолчанию trip_id строится из rng (воспроизводимо по seed, нужно тестам).
+        # В рабочем запуске передают uuid.uuid4: так идентификаторы не повторяются
+        # после перезапуска генератора с тем же seed.
+        self._id_factory = id_factory
 
         self._cities: dict[int, City] = {c.city_id: c for c in catalog.cities()}
         self._services: dict[str, ServiceTypeInfo] = {s.service_name: s for s in services}
@@ -116,8 +124,11 @@ class TripGenerator:
         elif status != TripStatus.COMPLETED:
             fare, tip, rating = 0.0, 0.0, 0
 
-        # UUID из своего rng, а не из uuid4(): иначе нельзя воспроизвести по seed
-        trip_id = uuid.UUID(int=rng.getrandbits(128), version=4)
+        if self._id_factory is not None:
+            trip_id = self._id_factory()
+        else:
+            # UUID из своего rng, а не из uuid4(): иначе нельзя воспроизвести по seed
+            trip_id = uuid.UUID(int=rng.getrandbits(128), version=4)
 
         return Trip(
             trip_id=trip_id,
@@ -142,13 +153,13 @@ class BatchGenerator:
     """Пачка поездок: размер зависит от спроса (суточная сезонность)."""
 
     def __init__(
-            self,
-            generator: TripGenerator,
-            cities: Sequence[City],
-            demand_fn: DemandFn,
-            rng: random.Random,
-            base_batch_size: int = 50,
-            interval_seconds: float = 1.0,
+        self,
+        generator: TripGenerator,
+        cities: Sequence[City],
+        demand_fn: DemandFn,
+        rng: random.Random,
+        base_batch_size: int = 50,
+        interval_seconds: float = 1.0,
     ) -> None:
         if not cities:
             raise ValueError("cities must not be empty")
@@ -163,19 +174,42 @@ class BatchGenerator:
         self._base_batch_size = base_batch_size
         self._interval_seconds = interval_seconds
 
-    def batch_size(self, at: datetime) -> int:
-        """Базовый размер, умноженный на средний спрос (город весит по demand_weight)."""
+    def _mean_demand(self, at: datetime) -> float:
+        """Средний спрос по городам (город весит по demand_weight)."""
         total_weight = sum(c.demand_weight for c in self._cities)
-        mean_demand = sum(
+        return sum(
             c.demand_weight * self._demand_fn(at, c.tz_name) for c in self._cities
         ) / total_weight
-        return max(1, round(self._base_batch_size * mean_demand))
 
-    def generate_batch(self, at: datetime) -> list[Trip]:
+    def window_size(self, start: datetime, seconds: float) -> int:
+        """Сколько поездок приходится на окно: базовая интенсивность * длина * спрос.
+
+        Базовая интенсивность это base_batch_size поездок за interval_seconds
+        при среднем спросе (1.0). Размер окна не бывает меньше одной поездки.
+        """
+        middle = start + timedelta(seconds=seconds / 2)
+        rate = self._base_batch_size * (seconds / self._interval_seconds)
+        return max(1, round(rate * self._mean_demand(middle)))
+
+    def batch_size(self, at: datetime) -> int:
+        """Размер обычной пачки: окно длиной в один интервал."""
+        return self.window_size(at, self._interval_seconds)
+
+    def generate_window(self, start: datetime, seconds: float) -> list[Trip]:
+        """Поездки за окно [start, start + seconds): разбросаны по окну и отсортированы.
+
+        Для обычной работы окно равно одному интервалу, для заполнения истории
+        (backfill) оно длиннее, например минута.
+        """
+        if seconds <= 0:
+            raise ValueError("seconds must be positive")
         trips: list[Trip] = []
-        for _ in range(self.batch_size(at)):
-            # поездки разбросаны по интервалу, а не стоят в одну секунду
-            offset = self._rng.uniform(0.0, self._interval_seconds)
-            trips.append(self._generator.generate(at + timedelta(seconds=offset)))
+        for _ in range(self.window_size(start, seconds)):
+            offset = self._rng.uniform(0.0, seconds)
+            trips.append(self._generator.generate(start + timedelta(seconds=offset)))
         trips.sort(key=lambda trip: trip.started_at)
         return trips
+
+    def generate_batch(self, at: datetime) -> list[Trip]:
+        """Пачка для обычной работы: окно длиной в один интервал."""
+        return self.generate_window(at, self._interval_seconds)
