@@ -1,0 +1,45 @@
+services:
+  clickhouse:
+    image: clickhouse/clickhouse-server:latest
+    container_name: clickhouse
+    ports:
+      - "8123:8123"   # HTTP (clickhouse-connect)
+      - "9000:9000"   # Нативный TCP
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+      # Автоматически применяем ваши SQL-скрипты при первом запуске
+      - ./clickhouse/init:/docker-entrypoint-initdb.d
+    environment:
+      CLICKHOUSE_USER: default
+      CLICKHOUSE_PASSWORD: clickhouse
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8123/ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      start_period: 5s
+
+  generator:
+    build: .
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+    environment:
+      # Передаем настройки базы (Pydantic ждет префикс GENERATOR_)
+      GENERATOR_CLICKHOUSE_HOST: clickhouse
+      GENERATOR_CLICKHOUSE_PORT: "8123"
+      GENERATOR_CLICKHOUSE_DATABASE: taxi
+      GENERATOR_CLICKHOUSE_USER: default
+      GENERATOR_CLICKHOUSE_PASSWORD: clickhouse
+
+      # Настройки самого генератора
+      GENERATOR_SEED: "42"
+      GENERATOR_BATCH_SIZE: "5"
+      GENERATOR_INTERVAL_SECONDS: "1.0"
+      GENERATOR_LOG_LEVEL: "INFO"
+    # Запускаем в режиме постоянной генерации (без --once)
+    command: ["python", "-m", "generator", "--repository", "clickhouse"]
+
+volumes:
+  clickhouse_data:

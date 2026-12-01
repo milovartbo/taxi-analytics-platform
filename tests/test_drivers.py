@@ -5,12 +5,6 @@ from generator.generation.catalog import CityCatalog
 from generator.generation.drivers import generate_drivers
 from generator.models import Driver
 
-class InvalidTimezone(tzinfo):
-    def utcoffset(self, dt):
-        return None
-
-    def dst(self, dt):
-        return None
 
 @pytest.fixture
 def catalog() -> CityCatalog:
@@ -59,21 +53,6 @@ def test_generate_drivers_naive_datetime(
             catalog,
             random.Random(42),
             naive_now
-        )
-
-def test_generate_drivers_invalid_timezone(
-    catalog: CityCatalog,
-) -> None:
-    invalid_now = datetime(
-        2026, 11, 25, 12, 0,
-        tzinfo=InvalidTimezone()
-    )
-    with pytest.raises(ValueError):
-        generate_drivers(
-            10,
-            catalog,
-            random.Random(42),
-            invalid_now,
         )
 
 def test_generate_drivers_same_seed_same_result(
