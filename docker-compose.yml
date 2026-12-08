@@ -112,6 +112,24 @@ services:
       - ./superset/provision.py:/provision.py:ro
     command: ["python", "-u", "/provision.py"]
 
+  jupyter:
+    build: ./jupyter
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8888:8888"
+    environment:
+      JUPYTER_TOKEN: ${JUPYTER_TOKEN:?set JUPYTER_TOKEN in .env}
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_PORT: "8123"
+      CLICKHOUSE_DATABASE: taxi
+      CLICKHOUSE_USER: ${GENERATOR_CLICKHOUSE_USER}
+      CLICKHOUSE_PASSWORD: ${GENERATOR_CLICKHOUSE_PASSWORD}
+    volumes:
+      - ./jupyter/notebooks:/home/jovyan/work
+    command: ["start-notebook.py", "--ServerApp.root_dir=/home/jovyan/work"]
+
 volumes:
   clickhouse_data:
   superset_postgres_data:
