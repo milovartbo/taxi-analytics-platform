@@ -8,12 +8,19 @@ def clickhouse_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GENERATOR_CLICKHOUSE_USER", "default")
     monkeypatch.setenv("GENERATOR_CLICKHOUSE_PASSWORD", "test-password")
 
+@pytest.mark.parametrize("configured_seed", [None, ""])
 def test_settings_defaults(
+    configured_seed: str | None,
     monkeypatch: pytest.MonkeyPatch,
     clickhouse_env: None,
 ) -> None:
+    monkeypatch.setattr("generator.config.randbits", lambda _: 123456)
+    if configured_seed is None:
+        monkeypatch.delenv("GENERATOR_SEED", raising=False)
+    else:
+        monkeypatch.setenv("GENERATOR_SEED", configured_seed)
     settings = Settings(_env_file=None)
-    assert settings.seed == 42
+    assert settings.seed == 123456
     assert settings.city_list == [
         "Vladivostok",
         "Moscow",
@@ -23,7 +30,7 @@ def test_settings_defaults(
     ]
     assert settings.drivers_count == 200
     assert settings.interval_seconds == 1.0
-    assert settings.batch_size == 50
+    assert settings.batch_size == 5
     assert settings.anomaly_probability == 0.02
     assert settings.anomaly_strength == 3.0
     assert settings.log_level == "INFO"

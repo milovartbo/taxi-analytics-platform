@@ -1,0 +1,27 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "taxi-generator"
+version = "0.1.0"
+description = "Генератор потока поездок такси для ClickHouse"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+  "clickhouse-connect==1.14.0",
+  "pydantic-settings>=2.7,<3",
+]
+
+[project.scripts]
+taxi-generator = "generator.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8,<10"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/generator"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

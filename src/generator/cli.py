@@ -5,6 +5,7 @@ import logging
 import random
 import signal
 import threading
+import uuid
 import zoneinfo
 from collections.abc import Sequence
 from datetime import datetime, UTC
@@ -23,6 +24,8 @@ from generator.service.generator import build_service
 
 logger = logging.getLogger(__name__)
 _DRIVERS_REFERENCE_DATE = datetime(2026, 1, 1, tzinfo=UTC)
+
+_DRIVERS_SEED = 44
 
 def setup_logging(level: str) -> None:
     logging.basicConfig(
@@ -75,10 +78,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     settings = get_settings()
     setup_logging(settings.log_level)
 
-    # Три независимых потока случайных чисел: смена числа водителей не сдвигает поток поездок.
     data_rng = random.Random(settings.seed)
     policy_rng = random.Random(settings.seed + 1)
-    drivers_rng = random.Random(settings.seed + 2)
+    # При смене seed поездок ID водителей сохраняют своё значение.
+    drivers_rng = random.Random(_DRIVERS_SEED)
 
     catalog = CityCatalog(settings.city_list)
     drivers = generate_drivers(
@@ -96,7 +99,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         settings.anomaly_probability, settings.anomaly_strength, policy_rng
     )
     trip_generator = TripGenerator(
-        catalog, drivers, service_types(), anomaly_policy, data_rng, demand_multiplier
+        catalog, drivers, service_types(), anomaly_policy, data_rng, demand_multiplier,
+        id_factory=uuid.uuid4 if args.repository == "clickhouse" else None,
     )
     batch_generator = BatchGenerator(
         trip_generator,

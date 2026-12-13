@@ -1,45 +1,167 @@
+x-superset-admin: &superset-admin
+  SUPERSET_ADMIN_USER: ${SUPERSET_ADMIN_USER:?set SUPERSET_ADMIN_USER in .env}
+  SUPERSET_ADMIN_PASSWORD: ${SUPERSET_ADMIN_PASSWORD:?set SUPERSET_ADMIN_PASSWORD in .env}
+  SUPERSET_ADMIN_EMAIL: ${SUPERSET_ADMIN_EMAIL:?set SUPERSET_ADMIN_EMAIL in .env}
+
 services:
   clickhouse:
     image: clickhouse/clickhouse-server:latest
-    container_name: clickhouse
     ports:
-      - "8123:8123"   # HTTP (clickhouse-connect)
-      - "9000:9000"   # Нативный TCP
+      - "127.0.0.1:8123:8123"
+      - "127.0.0.1:9000:9000"
     volumes:
       - clickhouse_data:/var/lib/clickhouse
-      # Автоматически применяем ваши SQL-скрипты при первом запуске
-      - ./clickhouse/init:/docker-entrypoint-initdb.d
+      - ./clickhouse/init:/docker-entrypoint-initdb.d:ro
     environment:
-      CLICKHOUSE_USER: default
-      CLICKHOUSE_PASSWORD: clickhouse
-      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+      CLICKHOUSE_USER: ${GENERATOR_CLICKHOUSE_USER:?set GENERATOR_CLICKHOUSE_USER in .env}
+      CLICKHOUSE_PASSWORD: ${GENERATOR_CLICKHOUSE_PASSWORD:?set GENERATOR_CLICKHOUSE_PASSWORD in .env}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
     healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8123/ping"]
-      interval: 2s
-      timeout: 3s
+      test:
+        - CMD-SHELL
+        - >-
+          clickhouse-client --user "$${CLICKHOUSE_USER}" --password "$${CLICKHOUSE_PASSWORD}"
+          --query 'SELECT 1 FROM taxi.fact_trips LIMIT 0'
+      interval: 3s
+      timeout: 5s
       retries: 30
-      start_period: 5s
+      start_period: 10s
 
   generator:
     build: .
+    restart: unless-stopped
     depends_on:
       clickhouse:
         condition: service_healthy
     environment:
-      # Передаем настройки базы (Pydantic ждет префикс GENERATOR_)
       GENERATOR_CLICKHOUSE_HOST: clickhouse
       GENERATOR_CLICKHOUSE_PORT: "8123"
       GENERATOR_CLICKHOUSE_DATABASE: taxi
-      GENERATOR_CLICKHOUSE_USER: default
-      GENERATOR_CLICKHOUSE_PASSWORD: clickhouse
+      GENERATOR_CLICKHOUSE_USER: ${GENERATOR_CLICKHOUSE_USER}
+      GENERATOR_CLICKHOUSE_PASSWORD: ${GENERATOR_CLICKHOUSE_PASSWORD}
+      GENERATOR_SEED: ${GENERATOR_SEED:-}
+      GENERATOR_CITY_LIST: ${GENERATOR_CITY_LIST:-}
+      GENERATOR_DRIVERS_COUNT: ${GENERATOR_DRIVERS_COUNT:-}
+      GENERATOR_BATCH_SIZE: ${GENERATOR_BATCH_SIZE:-}
+      GENERATOR_INTERVAL_SECONDS: ${GENERATOR_INTERVAL_SECONDS:-}
+      GENERATOR_BACKFILL_DAYS: ${GENERATOR_BACKFILL_DAYS:-}
+      GENERATOR_BACKFILL_STEP_SECONDS: ${GENERATOR_BACKFILL_STEP_SECONDS:-}
+      GENERATOR_ANOMALY_PROBABILITY: ${GENERATOR_ANOMALY_PROBABILITY:-}
+      GENERATOR_ANOMALY_STRENGTH: ${GENERATOR_ANOMALY_STRENGTH:-}
+      GENERATOR_RETRY_MAX_ATTEMPTS: ${GENERATOR_RETRY_MAX_ATTEMPTS:-}
+      GENERATOR_RETRY_BASE_DELAY: ${GENERATOR_RETRY_BASE_DELAY:-}
+      GENERATOR_RETRY_MAX_DELAY: ${GENERATOR_RETRY_MAX_DELAY:-}
+      GENERATOR_LOG_LEVEL: ${GENERATOR_LOG_LEVEL:-}
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import sys
+          from datetime import UTC, datetime, timedelta
+          from generator.config import get_settings
+          from generator.repository.clickhouse import ClickHouseRepository
 
-      # Настройки самого генератора
-      GENERATOR_SEED: "42"
-      GENERATOR_BATCH_SIZE: "5"
-      GENERATOR_INTERVAL_SECONDS: "1.0"
-      GENERATOR_LOG_LEVEL: "INFO"
-    # Запускаем в режиме постоянной генерации (без --once)
-    command: ["python", "-m", "generator", "--repository", "clickhouse"]
+          settings = get_settings()
+          repository = ClickHouseRepository(settings)
+          try:
+              latest = repository.max_started_at()
+              max_age = timedelta(seconds=max(90, 3 * settings.interval_seconds))
+              sys.exit(latest is None or datetime.now(UTC) - latest > max_age)
+          finally:
+              repository.close()
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env}
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - superset_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  superset:
+    build: ./superset
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8088:8088"
+    environment:
+      <<: *superset-admin
+      SUPERSET_SECRET_KEY: ${SUPERSET_SECRET_KEY:?set SUPERSET_SECRET_KEY in .env}
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    healthcheck:
+      test:
+        - CMD
+        - /app/.venv/bin/python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8088/health', timeout=3).close()"
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 30s
+
+  superset-provision:
+    image: python:3.12-slim
+    restart: "no"
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+      superset:
+        condition: service_healthy
+    environment:
+      <<: *superset-admin
+      SUPERSET_URL: http://superset:8088
+      CLICKHOUSE_USER: ${GENERATOR_CLICKHOUSE_USER}
+      CLICKHOUSE_PASSWORD: ${GENERATOR_CLICKHOUSE_PASSWORD}
+    volumes:
+      - ./superset/provision.py:/provision.py:ro
+    command: ["python", "-u", "/provision.py"]
+
+  jupyter:
+    build: ./jupyter
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8888:8888"
+    environment:
+      JUPYTER_TOKEN: ${JUPYTER_TOKEN:?set JUPYTER_TOKEN in .env}
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_PORT: "8123"
+      CLICKHOUSE_DATABASE: taxi
+      CLICKHOUSE_USER: ${GENERATOR_CLICKHOUSE_USER}
+      CLICKHOUSE_PASSWORD: ${GENERATOR_CLICKHOUSE_PASSWORD}
+    volumes:
+      - ./jupyter/notebooks:/home/jovyan/work
+    command:
+      - start-notebook.py
+      - --ServerApp.root_dir=/home/jovyan/work
+      - --LabApp.extension_manager=readonly
 
 volumes:
   clickhouse_data:
+  superset_postgres_data:
