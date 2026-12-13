@@ -24,6 +24,16 @@ DATASETS = {
         FROM taxi.mv_city_hourly AS m
         LEFT JOIN taxi.dim_cities AS c ON c.city_id = m.city_id
     """,
+    "taxi_zone_flows": """
+        SELECT m.hour AS event_time, c.city_name AS city_name,
+               m.pickup_zone_id AS pickup_zone_id, m.dropoff_zone_id AS dropoff_zone_id,
+               p.zone_name AS pickup_zone, d.zone_name AS dropoff_zone,
+               m.trips_count AS trips_count
+        FROM taxi.mv_zone_flows AS m
+        LEFT ANY JOIN taxi.dim_zones AS p ON p.zone_id = m.pickup_zone_id
+        LEFT ANY JOIN taxi.dim_zones AS d ON d.zone_id = m.dropoff_zone_id
+        LEFT ANY JOIN taxi.dim_cities AS c ON c.city_id = p.city_id
+    """,
     "taxi_driver_daily": """
         SELECT toDateTime(m.day) AS event_time, c.city_name AS city_name,
                concat(d.full_name, ' #', toString(m.driver_id)) AS driver,
@@ -160,16 +170,17 @@ def create_charts(api, dashboard_id, datasets):
     minute = datasets["taxi_trips_minute"]
     city = datasets["taxi_city_hourly"]
     driver = datasets["taxi_driver_daily"]
+    zones = datasets["taxi_zone_flows"]
 
     trips = sql_metric("SUM(trips_count)", "Поездки")
     avg_fare = sql_metric(
         "SUM(fare_sum) / nullIf(SUM(completed_count), 0)", "Средний тариф"
     )
-    cancellations = sql_metric(
-        "SUM(cancelled_count) / nullIf(SUM(trips_count), 0)", "Доля отмен"
-    )
     revenue = sql_metric("SUM(fare_sum)", "Выручка")
-    last_hour = "event_time >= now() - INTERVAL 1 HOUR"
+    previous_hour_between_zones = (
+        "event_time = toStartOfHour(now()) - INTERVAL 1 HOUR "
+        "AND pickup_zone_id != dropoff_zone_id"
+    )
 
     chart_specs = [
         chart_payload(
@@ -206,22 +217,6 @@ def create_charts(api, dashboard_id, datasets):
             query_options={},
         ),
         chart_payload(
-            "Доля отмен по городам",
-            "echarts_timeseries_bar",
-            city,
-            dashboard_id,
-            columns=["city_name"],
-            metrics=[cancellations],
-            form_options={
-                "x_axis": "city_name",
-                "metrics": [cancellations],
-                "groupby": [],
-                "show_legend": False,
-                "y_axis_format": ".1%",
-            },
-            query_options={},
-        ),
-        chart_payload(
             "Топ-10 водителей по выручке",
             "table",
             driver,
@@ -241,9 +236,9 @@ def create_charts(api, dashboard_id, datasets):
             row_limit=10,
         ),
         chart_payload(
-            "Поездки за последний час",
+            "Межрайонные поездки за предыдущий час",
             "big_number_total",
-            minute,
+            zones,
             dashboard_id,
             columns=[],
             metrics=[trips],
@@ -254,11 +249,11 @@ def create_charts(api, dashboard_id, datasets):
                     {
                         "clause": "WHERE",
                         "expressionType": "SQL",
-                        "sqlExpression": last_hour,
+                        "sqlExpression": previous_hour_between_zones,
                     }
                 ],
             },
-            query_options={"extras": {"where": last_hour}},
+            query_options={"extras": {"where": previous_hour_between_zones}},
         ),
     ]
     return [
@@ -276,7 +271,7 @@ def dashboard_layout(charts):
         grid: {"id": grid, "type": "GRID", "children": [], "parents": [root]},
         "HEADER_ID": {"id": "HEADER_ID", "type": "HEADER", "meta": {"text": TITLE}},
     }
-    for index, row in enumerate((charts[:1], charts[1:3], charts[3:]), 1):
+    for index, row in enumerate(((charts[0], charts[3]), charts[1:3]), 1):
         row_id = f"ROW-{index}"
         layout[grid]["children"].append(row_id)
         layout[row_id] = {
@@ -286,7 +281,8 @@ def dashboard_layout(charts):
             "children": [],
             "meta": {"background": "BACKGROUND_TRANSPARENT"},
         }
-        for chart_id, title in row:
+        widths = (8, 4) if index == 1 else (6, 6)
+        for (chart_id, title), width in zip(row, widths, strict=True):
             node_id = f"CHART-{chart_id}"
             layout[row_id]["children"].append(node_id)
             layout[node_id] = {
@@ -297,8 +293,8 @@ def dashboard_layout(charts):
                 "meta": {
                     "chartId": chart_id,
                     "sliceName": title,
-                    "width": 12 // len(row),
-                    "height": 58 if index == 1 else 48,
+                    "width": width,
+                    "height": 50,
                 },
             }
     return layout
@@ -363,9 +359,12 @@ def provision():
     charts = create_charts(api, dashboard_id, datasets)
 
     dashboard = api.request("GET", f"dashboard/{dashboard_id}")["result"]
+    layout = dashboard_layout(charts)
     metadata = json.loads(dashboard.get("json_metadata") or "{}")
     metadata.update(
         {
+            # Superset synchronizes dashboard chart membership from metadata.positions.
+            "positions": layout,
             "refresh_frequency": 30,
             "native_filter_configuration": native_filters(
                 datasets["taxi_trips_minute"]
@@ -377,7 +376,7 @@ def provision():
         f"dashboard/{dashboard_id}",
         {
             "published": True,
-            "position_json": json.dumps(dashboard_layout(charts)),
+            "position_json": json.dumps(layout),
             "json_metadata": json.dumps(metadata),
         },
     )

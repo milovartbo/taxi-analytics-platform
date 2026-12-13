@@ -12,12 +12,10 @@ services:
     volumes:
       - clickhouse_data:/var/lib/clickhouse
       - ./clickhouse/init:/docker-entrypoint-initdb.d:ro
-      - ./clickhouse/demo_trips.sql:/opt/taxi/demo_trips.sql:ro
     environment:
       CLICKHOUSE_USER: ${GENERATOR_CLICKHOUSE_USER:?set GENERATOR_CLICKHOUSE_USER in .env}
       CLICKHOUSE_PASSWORD: ${GENERATOR_CLICKHOUSE_PASSWORD:?set GENERATOR_CLICKHOUSE_PASSWORD in .env}
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
-      TAXI_LOAD_DEMO_DATA: ${TAXI_LOAD_DEMO_DATA:-0}
     healthcheck:
       test:
         - CMD-SHELL
@@ -30,8 +28,8 @@ services:
       start_period: 10s
 
   generator:
-    profiles: [generator]
     build: .
+    restart: unless-stopped
     depends_on:
       clickhouse:
         condition: service_healthy
@@ -41,11 +39,42 @@ services:
       GENERATOR_CLICKHOUSE_DATABASE: taxi
       GENERATOR_CLICKHOUSE_USER: ${GENERATOR_CLICKHOUSE_USER}
       GENERATOR_CLICKHOUSE_PASSWORD: ${GENERATOR_CLICKHOUSE_PASSWORD}
-      GENERATOR_SEED: "42"
-      GENERATOR_BATCH_SIZE: "5"
-      GENERATOR_INTERVAL_SECONDS: "1.0"
-      GENERATOR_LOG_LEVEL: INFO
-    command: ["python", "-m", "generator", "--repository", "clickhouse"]
+      GENERATOR_SEED: ${GENERATOR_SEED:-}
+      GENERATOR_CITY_LIST: ${GENERATOR_CITY_LIST:-}
+      GENERATOR_DRIVERS_COUNT: ${GENERATOR_DRIVERS_COUNT:-}
+      GENERATOR_BATCH_SIZE: ${GENERATOR_BATCH_SIZE:-}
+      GENERATOR_INTERVAL_SECONDS: ${GENERATOR_INTERVAL_SECONDS:-}
+      GENERATOR_BACKFILL_DAYS: ${GENERATOR_BACKFILL_DAYS:-}
+      GENERATOR_BACKFILL_STEP_SECONDS: ${GENERATOR_BACKFILL_STEP_SECONDS:-}
+      GENERATOR_ANOMALY_PROBABILITY: ${GENERATOR_ANOMALY_PROBABILITY:-}
+      GENERATOR_ANOMALY_STRENGTH: ${GENERATOR_ANOMALY_STRENGTH:-}
+      GENERATOR_RETRY_MAX_ATTEMPTS: ${GENERATOR_RETRY_MAX_ATTEMPTS:-}
+      GENERATOR_RETRY_BASE_DELAY: ${GENERATOR_RETRY_BASE_DELAY:-}
+      GENERATOR_RETRY_MAX_DELAY: ${GENERATOR_RETRY_MAX_DELAY:-}
+      GENERATOR_LOG_LEVEL: ${GENERATOR_LOG_LEVEL:-}
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import sys
+          from datetime import UTC, datetime, timedelta
+          from generator.config import get_settings
+          from generator.repository.clickhouse import ClickHouseRepository
+
+          settings = get_settings()
+          repository = ClickHouseRepository(settings)
+          try:
+              latest = repository.max_started_at()
+              max_age = timedelta(seconds=max(90, 3 * settings.interval_seconds))
+              sys.exit(latest is None or datetime.now(UTC) - latest > max_age)
+          finally:
+              repository.close()
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
 
   postgres:
     image: postgres:16-alpine
@@ -128,7 +157,10 @@ services:
       CLICKHOUSE_PASSWORD: ${GENERATOR_CLICKHOUSE_PASSWORD}
     volumes:
       - ./jupyter/notebooks:/home/jovyan/work
-    command: ["start-notebook.py", "--ServerApp.root_dir=/home/jovyan/work"]
+    command:
+      - start-notebook.py
+      - --ServerApp.root_dir=/home/jovyan/work
+      - --LabApp.extension_manager=readonly
 
 volumes:
   clickhouse_data:

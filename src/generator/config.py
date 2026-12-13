@@ -1,4 +1,5 @@
 from functools import lru_cache
+from secrets import randbits
 from typing import Annotated, Literal
 
 from pydantic import Field, SecretStr, field_validator, model_validator
@@ -17,10 +18,11 @@ class Settings(BaseSettings):
         env_prefix="GENERATOR_",
         env_file=".env",
         env_file_encoding="utf-8",
+        env_ignore_empty=True,
         extra="ignore",
     )
 
-    seed: int = 42
+    seed: int = Field(default_factory=lambda: randbits(64))
 
     city_list: Annotated[list[str], NoDecode] = [
         "Vladivostok",
