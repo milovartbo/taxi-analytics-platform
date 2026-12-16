@@ -21,7 +21,7 @@ services:
         - CMD-SHELL
         - >-
           clickhouse-client --user "$${CLICKHOUSE_USER}" --password "$${CLICKHOUSE_PASSWORD}"
-          --query 'SELECT 1 FROM taxi.fact_trips LIMIT 0'
+          --query 'SELECT 1 FROM taxi.mv_zone_flows LIMIT 0'
       interval: 3s
       timeout: 5s
       retries: 30

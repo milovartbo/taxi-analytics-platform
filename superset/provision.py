@@ -209,6 +209,7 @@ def create_charts(api, dashboard_id, datasets):
             metrics=[avg_fare],
             form_options={
                 "x_axis": "city_name",
+                "xAxisLabelRotation": 45,
                 "metrics": [avg_fare],
                 "groupby": [],
                 "show_legend": False,
@@ -300,7 +301,7 @@ def dashboard_layout(charts):
     return layout
 
 
-def native_filters(dataset_id):
+def native_filters(dataset_id, time_excluded=()):
     common = {
         "type": "NATIVE_FILTER",
         "scope": {"rootPath": ["ROOT_ID"], "excluded": []},
@@ -318,6 +319,7 @@ def native_filters(dataset_id):
         },
         {
             **common,
+            "scope": {"rootPath": ["ROOT_ID"], "excluded": list(time_excluded)},
             "id": "NATIVE_FILTER-TAXI_TIME",
             "name": "Период",
             "filterType": "filter_time",
@@ -367,7 +369,8 @@ def provision():
             "positions": layout,
             "refresh_frequency": 30,
             "native_filter_configuration": native_filters(
-                datasets["taxi_trips_minute"]
+                datasets["taxi_trips_minute"],
+                time_excluded=[charts[3][0]],
             ),
         }
     )

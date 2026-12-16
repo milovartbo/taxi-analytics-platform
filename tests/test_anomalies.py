@@ -46,7 +46,7 @@ def test_probability_distribution():
     percentage = anomalies_count / 20000
     assert 0.04 <= percentage <= 0.06
 
-def test_same_speed():
+def test_same_seed():
     policy1 = AnomalyPolicy(0.5, 1.0, random.Random(42))
     policy2 = AnomalyPolicy(0.5, 1.0, random.Random(42))
     results1 = [policy1.decide() for _ in range(20)]
@@ -55,7 +55,7 @@ def test_same_speed():
 
 def test_strength_zero():
     with pytest.raises(ValueError):
-        policy = AnomalyPolicy(
+        AnomalyPolicy(
             probability=0,
             strength=0.0,
             rng=random.Random(42)

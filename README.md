@@ -30,9 +30,15 @@ docker compose logs superset-provision
 ```
 
 Когда в журнале появится «Дашборд готов», открой [аналитику поездок](http://localhost:8088/superset/dashboard/taxi-analytics/).
-Логин и пароль для входа задаются в `.env`. Superset доступен на порту `8088`, JupyterLab — на `8888`.
-Порты ClickHouse — `8123` (HTTP) и `9000` (нативный клиент). PostgreSQL и Redis
-доступны внутри сети Compose.
+Логин и пароль для входа задаются в `.env`.
+
+| Сервис | Порт | Логин по умолчанию | Пароль / токен в `.env` |
+| --- | --- | --- | --- |
+| Apache Superset | `8088` | `admin` (`SUPERSET_ADMIN_USER`) | `SUPERSET_ADMIN_PASSWORD` |
+| JupyterLab | `8888` | вход по токену | `JUPYTER_TOKEN` |
+| ClickHouse | `8123` (HTTP), `9000` (TCP) | `default` (`GENERATOR_CLICKHOUSE_USER`) | `GENERATOR_CLICKHOUSE_PASSWORD` |
+| PostgreSQL (метабаза Superset) | только внутри сети Compose | `superset` (`POSTGRES_USER`) | `POSTGRES_PASSWORD` |
+| Redis (кэш Superset) | только внутри сети Compose | без авторизации | — |
 
 ClickHouse применяет SQL-скрипты схемы. Генератор запускается следом и заполняет
 историю на пустом томе
@@ -64,8 +70,9 @@ Superset и Jupyter читают одну базу `taxi`, поэтому за �
 - У каждого графика свой источник. Динамика использует `mv_trips_per_minute`,
   тариф по городам — `mv_city_hourly`, топ водителей — `mv_driver_daily`.
   KPI из `mv_zone_flows` считает поездки между разными районами за предыдущий полный час.
-- Нативные фильтры применяются к городу и периоду. Для топа водителей используй периоды
-  с целыми днями: его источник `mv_driver_daily` хранит дневные итоги.
+- Нативные фильтры применяются к городу и периоду. KPI «Межрайонные поездки за предыдущий час»
+  фиксирован на предыдущий полный час и исключён из фильтра «Период». Для топа водителей
+  используй периоды с целыми днями: его источник `mv_driver_daily` хранит дневные итоги.
 
 `docker compose down` и последующий `docker compose up -d` сохраняют таблицы ClickHouse
 и настройки дашборда в именованных томах.
