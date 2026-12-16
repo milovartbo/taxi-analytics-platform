@@ -11,3 +11,6 @@ __pycache__/
 # Test and type checker cache
 .pytest_cache/
 .mypy_cache/
+
+# Jupyter
+.ipynb_checkpoints/
