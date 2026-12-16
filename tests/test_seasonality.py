@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 import pytest
-from src.generator.generation.seasonality import (
+from generator.generation.seasonality import (
     demand_multiplier,
     local_hour
 )

@@ -6,12 +6,10 @@ import random
 import signal
 import threading
 import uuid
-import zoneinfo
 from collections.abc import Sequence
 from datetime import datetime, UTC
 
 from generator.config import Settings, get_settings
-from generator.generation import drivers
 from generator.generation.anomalies import AnomalyPolicy
 from generator.generation.catalog import CityCatalog, service_types, trip_statuses
 from generator.generation.drivers import generate_drivers
@@ -136,9 +134,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         repository.close()
     return 0
 
-
-# Подсказка: random и logger пригодятся на шагах выше.
-_ = (random, logger)
 
 if __name__ == "__main__":
     raise SystemExit(main())
